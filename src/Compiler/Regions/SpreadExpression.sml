@@ -217,16 +217,6 @@ struct
 
   fun retract (B, t as E'.TR(e, mt, phi), cont, tvs) =
     case E'.plainMeta mt of E'.Mus mus =>
-    if false andalso preserve_tail_calls() andalso cont = TAIL then   (* (Eff.restrain B, t, TAIL) *)
-      let val free_rhos_and_epss = R.ann_mus mus []
-          val B = List.foldl (uncurry (Eff.lower(Eff.level B - 1)))
-                             B free_rhos_and_epss
-          val B = List.foldl (uncurry (Eff.lower(Eff.level B - 1)))
-                             B (Eff.topLayer B)
-(*          val B = List.foldl (fn (eff,B) => Eff.lower 1 eff B) B (Eff.topLayer B) *)
-      in (#2 (Eff.pop B), t, TAIL, tvs)
-      end
-    else
     let
       val (B_discharge,B_keep) = Below(B, mus)
       val phi' = Eff.mkUnion([])
@@ -374,6 +364,27 @@ struct
             | matchs B _ _ = die "matchs: mismatch in number of types and mus"
       in match B tau mu
       end
+
+  (* Avoid introducing an inferred region around a tail path through
+   * lets and switches. Keep region levels for operands and explicit
+   * region scopes. A skipped push must also skip its matching retract. *)
+  fun tailSwitch test (E.SWITCH(_,choices,last)) =
+      List.exists (fn (_,e) => test e) choices orelse
+      (case last of SOME e => test e | NONE => false)
+
+  fun tailContext e =
+      case e of
+          E.APP _ => true
+        | E.LET{scope,...} => tailContext scope
+        | E.SWITCH_I{switch,...} => tailSwitch tailContext switch
+        | E.SWITCH_W{switch,...} => tailSwitch tailContext switch
+        | E.SWITCH_S sw => tailSwitch tailContext sw
+        | E.SWITCH_C sw => tailSwitch tailContext sw
+        | E.SWITCH_E sw => tailSwitch tailContext sw
+        | _ => false
+
+  fun finishScope true result = result
+    | finishScope false result = retract result
 
   (* Spreading expressions; the returned cont indicates whether the expression
    * contains a tail-call...
@@ -565,12 +576,14 @@ struct
       | meetSwitch _    _    = NOTAIL
 
     fun spreadSwitch (B:cone) spread con excon_mus
-                     (E.SWITCH(e0: E.LambdaExp,
+                     (sw as E.SWITCH(e0: E.LambdaExp,
                                choices: ('c * E.LambdaExp) list,
                                last: E.LambdaExp option),toplevel,cont)
         : cone * (place,unit)E'.trip * cont * tyvar list =
     let
-      val B = pushIfNotTopLevel(toplevel,B) (* for retract *)
+      val skip = cont = TAIL andalso preserve_tail_calls() andalso
+                 tailSwitch tailContext sw
+      val B = pushIfNotTopLevel(toplevel orelse skip,B) (* for retract *)
       val (B,t0 as E'.TR(e', meta_0, phi_0),_,tvs0) = spread(B,e0,false,NOTAIL)
       val mu_0 = case unMus "spreadSwitch" meta_0 of
                      [mu_0] => mu_0
@@ -617,7 +630,7 @@ struct
                    | NONE => phis
       val e' = E'.SWITCH(t0,ListPair.zip(map #1 choices, new_choices), new_last)
     in
-      retract(B,E'.TR(con(e'), metatype, Eff.mkUnion phis), contAcc, tvsAcc)
+      finishScope skip (B,E'.TR(con(e'), metatype, Eff.mkUnion phis), contAcc, tvsAcc)
     end handle X as Report.DeepError _ => raise X
              | X => die ("spreadSwitch: cannot spread; exception " ^ exnName X ^ " raised")
 
@@ -872,7 +885,9 @@ struct
 
    | E.LET{pat, bind = e1_ML, scope = e2_ML} =>
         let
-           val B = pushIfNotTopLevel(toplevel,B) (* for retract *)
+           val skip = cont = TAIL andalso preserve_tail_calls() andalso
+                      tailContext e2_ML
+           val B = pushIfNotTopLevel(toplevel orelse skip,B) (* for retract *)
            val (B, t1 as E'.TR(e1, meta, phi1), _, tvs1) = S(B, e1_ML, false, NOTAIL)
            val mus = unMus "S.LET" meta
            fun loop_pat ([], [], B, rse, pat'_list) = (B,rse, rev pat'_list)
@@ -895,7 +910,7 @@ struct
            val (B,rse, pat'_list) = loop_pat(pat, mus, B, rse, [])
            val (B, t2 as E'.TR(e2, meta2, phi2),cont,tvs2) = spreadExp(B,rse,e2_ML,toplevel,cont)
         in
-          retract(B, E'.TR(E'.LET{pat = pat'_list,
+          finishScope skip (B, E'.TR(E'.LET{pat = pat'_list,
                                   bind = t1, scope = t2}, E'.plainMeta meta2, Eff.mkUnion([phi1,phi2])),
                   cont,
                   spuriousJoin tvs1 tvs2)
