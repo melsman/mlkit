@@ -215,19 +215,22 @@ struct
 
   datatype cont = TAIL | NOTAIL
 
-  fun retract (B, t as E'.TR(e, mt, phi), cont, tvs) =
+  fun retractScope tailApp (B, t as E'.TR(e, mt, phi), cont, tvs) =
     case E'.plainMeta mt of E'.Mus mus =>
     let
+      val B = if tailApp then Eff.lowerTopRegions B else B
       val (B_discharge,B_keep) = Below(B, mus)
       val phi' = Eff.mkUnion([])
       val (discharged_phi,_) = Eff.observeDelta(Eff.level B_keep, Eff.Lf[phi],phi')
       (* phi' updated to contain observed effect *)
-    in (B_keep, E'.TR(E'.LETREGION_B{B= ref B_discharge,
+    in (B_keep, E'.TR(E'.LETREGION_B{tailApp=tailApp, B= ref B_discharge,
                                      discharged_phi = ref discharged_phi,
                                      body = t}, E'.Mus mus, phi'),
         NOTAIL, tvs)
     end
     | _ => (B, t, cont, tvs)
+
+  fun retract args = retractScope false args
 
   val count_RegEffClos = ref 0 (* for statistics (toplas submission) *)
 
@@ -652,8 +655,8 @@ struct
     fun optList NONE = []
       | optList (SOME r) = [r]
 
-    fun annotate annotations (E'.TR(E'.LETREGION_B{B,discharged_phi,body},mt,phi)) =
-        E'.TR(E'.LETREGION_B{B=B,discharged_phi=discharged_phi,
+    fun annotate annotations (E'.TR(E'.LETREGION_B{tailApp,B,discharged_phi,body},mt,phi)) =
+        E'.TR(E'.LETREGION_B{tailApp=tailApp, B=B,discharged_phi=discharged_phi,
                             body=annotate annotations body},mt,phi)
       | annotate annotations (E'.TR(e,mt,phi)) =
         E'.TR(e,E'.StorageModes(annotations,mt),phi)
@@ -860,15 +863,13 @@ struct
             val B = R.unify_mus (mus2,mus2') B
             val tvs = spuriousJoin tvs1 tvs2
         in
-          if simple_application then
-            (B, E'.TR(E'.APP(t1,t2), E'.Mus mus1,
-                      Eff.mkUnion([eps_phi0, Eff.mkGet rho_0, phi1,phi2])),
-             cont,
-             tvs)
-          else retract(B, E'.TR(E'.APP(t1,t2), E'.Mus mus1,
-                                Eff.mkUnion([eps_phi0, Eff.mkGet rho_0, phi1,phi2])),
-                       cont,
-                       tvs)
+          let val app = (B, E'.TR(E'.APP(t1,t2), E'.Mus mus1,
+                                   Eff.mkUnion([eps_phi0, Eff.mkGet rho_0, phi1,phi2])),
+                         cont, tvs)
+          in if simple_application then app
+             else retractScope (not toplevel andalso cont = TAIL andalso
+                                preserve_tail_calls()) app
+          end
         end
 
    | E.LET{pat=nil, bind = e1_ML, scope = e2_ML} =>   (* wild card *)

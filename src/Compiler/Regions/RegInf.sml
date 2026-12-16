@@ -446,12 +446,15 @@ struct
                  | NONE => die "R: FN expected boxed function type")
              | _ => die "R: FN expression had bad meta type")
 
-       | Exp.LETREGION_B{B = B1, discharged_phi, body} =>
+       | Exp.LETREGION_B{tailApp, B = B1, discharged_phi, body} =>
            let
              val discharged_basis = !B1
              val B = pushLayer(discharged_basis,B) handle _ =>
                        die "pushLayer failed\n"
              val (B, delta_phi_body) = R(B,rse,body)
+             (* Re-instantiating a recursive scheme can introduce additional
+              * region actuals after the initial spreading pass. *)
+             val B = if tailApp then Effect.lowerTopRegions B else B
 
            in
              retract(B, body, delta_phi_body, B1, discharged_phi, phi)
