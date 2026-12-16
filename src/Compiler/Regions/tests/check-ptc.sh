@@ -18,6 +18,10 @@ fun refLoop 0 = 0
                 in case p of ref 0 => refLoop 0 | ref j => refLoop j end
 fun pending 0 = 0
   | pending i = 1 + pending (i-1)
+(* Keep the original scopes for groups that also recurse under a constructor. *)
+fun mixed (0,n) = [n]
+  | mixed (1,n) = n :: mixed (0,n)
+  | mixed (i,n) = mixed (i-1,n+1)
 (* Mixing tail and non-tail instances must preserve arrow effects. *)
 fun filter p [] = []
   | filter p (x::xs) = if p x then x :: filter p xs else filter p xs
@@ -41,9 +45,9 @@ SML
       cat "$testname.log" >&2
       exit 1
     }
-    for name in loop refLoop pending; do
+    for name in loop refLoop pending mixed; do
       expected=$flag
-      if [ "$name" = pending ]; then expected=no_ptc; fi
+      if [ "$name" = pending ] || [ "$name" = mixed ]; then expected=no_ptc; fi
       if grep -q "jmp $name" "$testname.log"; then actual=ptc; else actual=no_ptc; fi
       if ! grep -q "fun $name" "$testname.log" || [ "$actual" != "$expected" ]; then
         echo "Unexpected call kind for $name in $testname" >&2

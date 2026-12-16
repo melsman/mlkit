@@ -213,7 +213,7 @@ struct
         Eff.popAndClean(B')
     end
 
-  datatype cont = TAIL | NOTAIL
+  datatype cont = TAIL | NOTAIL | KEEP_BODY_SCOPES
 
   fun retractScope tailScope (B, t as E'.TR(e, mt, phi), cont, tvs) =
     case E'.plainMeta mt of E'.Mus mus =>
@@ -800,7 +800,8 @@ struct
                                                               rho_opt,NONE,NONE), rse)
                                     end) rse
                                 (ListPair.zip(map #1 pat, mus))
-          val (B,t1 as E'.TR(e1',meta1, phi1), _, tvs) = spreadExp(B,rse',body,false,TAIL)
+          val bodyCont = if cont = KEEP_BODY_SCOPES then NOTAIL else TAIL
+          val (B,t1 as E'.TR(e1',meta1, phi1), _, tvs) = spreadExp(B,rse',body,false,bodyCont)
           val mu_list1 = unMus "S.FN" meta1
           val (eps, B) = Eff.freshEps B
           val _ = Eff.edge(eps, phi1)
@@ -1762,6 +1763,22 @@ good *)
                 case functions of
                     [f] => proper_recursive f
                   | _ => true (* mutually declared functions are proper recursive *)
+            (* A secondary region added to a recursive scheme must also be
+             * accounted for at non-tail instances. Until multiplicity inference
+             * supports that case, keep scopes in groups with non-tail uses. *)
+            fun tailUsesOnly () =
+                let val names = Lvarset.lvarsetof (map #1 functions)
+                    exception NonTail
+                    fun visit LB.TAIL (E.APP(E.VAR _,arg,_)) = visit LB.NOTAIL arg
+                      | visit _ (E.VAR{lvar,...}) =
+                        if Lvarset.member(lvar,names) then raise NonTail else ()
+                      | visit t e = LB.app_lamb_tail visit t e
+                    fun check (_,_,_,_,_,_,_,E.FN{body,...}) = visit LB.TAIL body
+                      | check _ = raise NonTail
+                in (List.app check functions; true) handle NonTail => false
+                end
+            val rhsCont = if proper_rec andalso preserve_tail_calls() andalso
+                             not (tailUsesOnly ()) then KEEP_BODY_SCOPES else NOTAIL
             fun spreadRhss B [] = (B,[],[])
               | spreadRhss B ((lvar,regvars_with_rhos,tyvars,tau_ML,constrs,sigma_hat,regvar_opt,bind)::rest) =
                   let
@@ -1769,7 +1786,7 @@ good *)
                       val B = Eff.push B
 (*                      val () = print ("spreadFcns - length(regvars_with_rhos) = " ^ Int.toString (length regvars_with_rhos) ^ "\n") *)
                       val rse1' = List.foldl (fn ((rv,rho),rse) => RSE.declareRegVar(rv,rho,rse)) rse1 regvars_with_rhos
-                      val (B, t1 as E'.TR(_, meta1, phi1),_,tvs') = spreadExp(B,rse1', bind,false,NOTAIL)
+                      val (B, t1 as E'.TR(_, meta1, phi1),_,tvs') = spreadExp(B,rse1', bind,false,rhsCont)
                       val B = List.foldl (fn (c,B) => R.enforceConstraint (RSE.lookupRegVar rse1')
                                                                           deepError c B) B constrs
 
