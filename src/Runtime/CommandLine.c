@@ -31,6 +31,7 @@ __attribute__((weak)) void mlkit_init_runtime_options(void) {}
 long disable_gc = 0;
 long verbose_gc = 0;
 long report_gc = 0;
+long adaptive_gc = 1;
 double heap_to_live_ratio = HEAP_TO_LIVE_RATIO;
 #ifdef ENABLE_GEN_GC
 long only_major_gc = 0;
@@ -81,6 +82,8 @@ printUsage(void)
   fprintf(stderr,"  -disable_gc              Disable garbage collection.\n");
   fprintf(stderr,"  -verbose_gc              Report each collection.\n");
   fprintf(stderr,"  -report_gc               Report GC statistics at exit.\n");
+  fprintf(stderr,"  -adaptive_gc             Adapt the region-page threshold to GC CPU time (default).\n");
+  fprintf(stderr,"  -no_adaptive_gc          Use only the live-page threshold.\n");
   fprintf(stderr,"  -heap_to_live_ratio N     Heap/live ratio (default: %g).\n", heap_to_live_ratio);
 #ifdef ENABLE_GEN_GC
   fprintf(stderr,"  -only_major_gc           Use only major collections.\n");
@@ -236,6 +239,16 @@ parseCmdLineArgs(int argc, char *argv[])
 
     if (strcmp((char *)argv[0],"-verbose_gc")==0) {
       verbose_gc = 1;
+      continue;
+    }
+
+    if (strcmp(argv[0], "-adaptive_gc") == 0) {
+      adaptive_gc = 1;
+      continue;
+    }
+
+    if (strcmp(argv[0], "-no_adaptive_gc") == 0) {
+      adaptive_gc = 0;
       continue;
     }
 

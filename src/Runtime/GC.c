@@ -23,6 +23,7 @@
 #include "Exception.h"
 #include "Runtime.h"
 #include "GC.h"
+#include "GCCost.h"
 
 //#define DEBUG_GC
 //#define CHECK_GC
@@ -1384,6 +1385,8 @@ MLKIT_TP_GC_SECTION gc(Context ctx, uintptr_t **sp, size_t reg_map)
    * request pending without examining roots during callbacks or shutdown. */
   if (disable_gc) return;
 
+  static GCCost cost;
+  clock_t gc_enter = adaptive_gc ? clock() : 0;
   long time_gc_one_ms = 0;
   extern Rp* global_freelist;
 #if !DARWIN_NATIVE
@@ -1843,35 +1846,20 @@ MLKIT_TP_GC_SECTION gc(Context ctx, uintptr_t **sp, size_t reg_map)
 #endif
     }
 
-  // Update the GC treshold for region pages - we add -1.0 to
-  // leave room for copying...
-  //rp_gc_treshold = (int)((heap_to_live_ratio - 1.0) * (double)rp_total / heap_to_live_ratio);
-  if ( (int)((heap_to_live_ratio - 1.0) * (double)rp_used) > rp_gc_treshold )
-    {
+  /* Reserve one live copy for evacuation. A minor collection can
+   * request a major one, but cannot establish a new live-page floor. */
+  size_t live_budget = (int)((heap_to_live_ratio - 1.0) * (double)rp_used);
 #ifdef ENABLE_GEN_GC
-      if ( is_minor_p )
-	major_p = 1;
-      else
-	{
-	  major_p = 0;
-#endif // ENABLE_GEN_GC
-	  rp_gc_treshold = (int)((heap_to_live_ratio - 1.0) * (double)rp_used);
-#ifdef ENABLE_GEN_GC
-	}
-#endif // ENABLE_GEN_GC
-    }
-#ifdef ENABLE_GEN_GC
-  else
-    {
-      major_p = 0;
-    }
-#endif // ENABLE_GEN_GC
+  int minor = is_minor_p;
+  major_p = minor && live_budget > rp_gc_treshold;
+  if (minor) live_budget = 0;
+#endif
+  if (live_budget > rp_gc_treshold)
+    rp_gc_treshold = live_budget;
 
-  // ratio = (double)rp_total / (double)rp_used;
-  // if ( ratio < heap_to_live_ratio ) {
-  // to_allocate = heap_to_live_ratio * (double)rp_used - (double)rp_total;
-  // callSbrkArg((int)to_allocate + REGION_PAGE_BAG_SIZE);
-  // }
+  if (adaptive_gc)
+    rp_gc_treshold = gc_cost_update(&cost, rp_gc_treshold, live_budget,
+                                    gc_enter, clock());
 
   if ( verbose_gc )
     {

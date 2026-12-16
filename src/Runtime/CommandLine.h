@@ -25,6 +25,7 @@ primitives below expose this filtered argument vector.
 extern long disable_gc;
 extern long verbose_gc;
 extern long report_gc;
+extern long adaptive_gc;
 #ifdef ENABLE_GEN_GC
 extern long only_major_gc;
 #endif

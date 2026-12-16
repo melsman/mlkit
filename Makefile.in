@@ -465,7 +465,13 @@ check-build:
 check-posix-seek:
 	sh src/Runtime/tests/check-posix-seek.sh
 
-check-compiler: check-posix-seek
+.PHONY: check-gc-cost
+check-gc-cost:
+	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
+	  $(CC) -std=c99 -Wall -Wextra -Werror -iquote src/Runtime src/Runtime/tests/gc-cost.c -o "$$dir/gc-cost"; \
+	  "$$dir/gc-cost"
+
+check-compiler: check-posix-seek check-gc-cost
 
 .PHONY: check-real16 check-real-auto-conversion
 check-real16:
