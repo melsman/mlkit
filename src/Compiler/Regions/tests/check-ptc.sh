@@ -16,6 +16,9 @@ fun loop (0, n) = n
 fun refLoop 0 = 0
   | refLoop i = let val p = ref (i-1)
                 in case p of ref 0 => refLoop 0 | ref j => refLoop j end
+(* The recursive argument contains two distinct result regions. *)
+fun advance (0, state) = state
+  | advance (n, state) = advance (n-1, (ref n, ref n))
 fun pending 0 = 0
   | pending i = 1 + pending (i-1)
 (* Keep the original scopes for groups that also recurse under a constructor. *)
@@ -45,7 +48,22 @@ SML
       cat "$testname.log" >&2
       exit 1
     }
-    for name in loop refLoop pending mixed; do
+    # Check the two allocations independently of region numbering and line breaks.
+    if ! sed -n '/fun advance /,/fun pending /p' "$testname.log" |
+         tr '(),\n' '    ' |
+         awk '{
+           for (i = 1; i <= NF-2; i++)
+             if ($i == "ref" && $(i+2) ~ /^r[0-9]+$/) regions[$(i+2)] = 1
+         }
+         END {
+           for (r in regions) n++
+           exit (n != 2)
+         }'; then
+      echo "Expected separate regions for the two references in advance ($testname)" >&2
+      cat "$testname.log" >&2
+      exit 1
+    fi
+    for name in loop refLoop advance pending mixed; do
       expected=$flag
       if [ "$name" = pending ] || [ "$name" = mixed ]; then expected=no_ptc; fi
       if grep -q "jmp $name" "$testname.log"; then actual=ptc; else actual=no_ptc; fi

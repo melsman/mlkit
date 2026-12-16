@@ -218,7 +218,9 @@ struct
   fun retractScope tailScope (B, t as E'.TR(e, mt, phi), cont, tvs) =
     case E'.plainMeta mt of E'.Mus mus =>
     let
-      val B = if tailScope then Eff.lowerTopRegions phi B else B
+      (* Mark the scope here and promote in RegInf after instantiation.
+       * Earlier promotion can merge distinct result regions as secondary
+       * regions when the recursive scheme is first generalised. *)
       val (B_discharge,B_keep) = Below(B, mus)
       val phi' = Eff.mkUnion([])
       val (discharged_phi,_) = Eff.observeDelta(Eff.level B_keep, Eff.Lf[phi],phi')
