@@ -21,6 +21,20 @@ fun pending 0 = 0
 (* Mixing tail and non-tail instances must preserve arrow effects. *)
 fun filter p [] = []
   | filter p (x::xs) = if p x then x :: filter p xs else filter p xs
+(* A recursive instance can mention a region without allocating in it.
+ * Keep that region available for unification on the next iteration. *)
+val z = ref 0
+datatype exp = A of int ref | C of exp | B of exp * exp
+fun parse n =
+ let fun base 0 = one (0,A z)
+       | base i = one (i-1,base (i-1))
+     and one (0,e) = e
+       | one (1,e) = two (0,e,base 0)
+       | one (2,e) = one (1,C e)
+       | one (i,e) = two (i-1,e,A z)
+     and two (0,e,f) = B (e,f)
+       | two (i,e,f) = one (i-1,B (e,f))
+ in base n end
 SML
     "$MLKIT" "-$mode" "-$flag" -no_basislib -no_unbox_funargs -max_inl_sz 0 \
       -Pcee -c "$testname.sml" > "$testname.log" 2>&1 || {

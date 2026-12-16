@@ -215,22 +215,27 @@ struct
 
   datatype cont = TAIL | NOTAIL
 
-  fun retractScope tailApp (B, t as E'.TR(e, mt, phi), cont, tvs) =
+  fun retractScope tailScope (B, t as E'.TR(e, mt, phi), cont, tvs) =
     case E'.plainMeta mt of E'.Mus mus =>
     let
-      val B = if tailApp then Eff.lowerTopRegions B else B
+      val B = if tailScope then Eff.lowerTopRegions phi B else B
       val (B_discharge,B_keep) = Below(B, mus)
       val phi' = Eff.mkUnion([])
       val (discharged_phi,_) = Eff.observeDelta(Eff.level B_keep, Eff.Lf[phi],phi')
       (* phi' updated to contain observed effect *)
-    in (B_keep, E'.TR(E'.LETREGION_B{tailApp=tailApp, B= ref B_discharge,
+    in (B_keep, E'.TR(E'.LETREGION_B{tailScope=tailScope, B= ref B_discharge,
                                      discharged_phi = ref discharged_phi,
                                      body = t}, E'.Mus mus, phi'),
-        NOTAIL, tvs)
+        if tailScope then TAIL else NOTAIL, tvs)
     end
     | _ => (B, t, cont, tvs)
 
   fun retract args = retractScope false args
+
+  (* Propagate a tail call out through its enclosing lets and switches.
+   * Keep each observation level for effects and non-allocating regions. *)
+  fun retractTail toplevel (args as (_,_,cont,_)) =
+      retractScope (not toplevel andalso cont = TAIL andalso preserve_tail_calls()) args
 
   val count_RegEffClos = ref 0 (* for statistics (toplas submission) *)
 
@@ -367,27 +372,6 @@ struct
             | matchs B _ _ = die "matchs: mismatch in number of types and mus"
       in match B tau mu
       end
-
-  (* Avoid introducing an inferred region around a tail path through
-   * lets and switches. Keep region levels for operands and explicit
-   * region scopes. A skipped push must also skip its matching retract. *)
-  fun tailSwitch test (E.SWITCH(_,choices,last)) =
-      List.exists (fn (_,e) => test e) choices orelse
-      (case last of SOME e => test e | NONE => false)
-
-  fun tailContext e =
-      case e of
-          E.APP _ => true
-        | E.LET{scope,...} => tailContext scope
-        | E.SWITCH_I{switch,...} => tailSwitch tailContext switch
-        | E.SWITCH_W{switch,...} => tailSwitch tailContext switch
-        | E.SWITCH_S sw => tailSwitch tailContext sw
-        | E.SWITCH_C sw => tailSwitch tailContext sw
-        | E.SWITCH_E sw => tailSwitch tailContext sw
-        | _ => false
-
-  fun finishScope true result = result
-    | finishScope false result = retract result
 
   (* Spreading expressions; the returned cont indicates whether the expression
    * contains a tail-call...
@@ -584,9 +568,7 @@ struct
                                last: E.LambdaExp option),toplevel,cont)
         : cone * (place,unit)E'.trip * cont * tyvar list =
     let
-      val skip = cont = TAIL andalso preserve_tail_calls() andalso
-                 tailSwitch tailContext sw
-      val B = pushIfNotTopLevel(toplevel orelse skip,B) (* for retract *)
+      val B = pushIfNotTopLevel(toplevel,B) (* for retract *)
       val (B,t0 as E'.TR(e', meta_0, phi_0),_,tvs0) = spread(B,e0,false,NOTAIL)
       val mu_0 = case unMus "spreadSwitch" meta_0 of
                      [mu_0] => mu_0
@@ -633,7 +615,7 @@ struct
                    | NONE => phis
       val e' = E'.SWITCH(t0,ListPair.zip(map #1 choices, new_choices), new_last)
     in
-      finishScope skip (B,E'.TR(con(e'), metatype, Eff.mkUnion phis), contAcc, tvsAcc)
+      retractTail toplevel (B,E'.TR(con(e'), metatype, Eff.mkUnion phis), contAcc, tvsAcc)
     end handle X as Report.DeepError _ => raise X
              | X => die ("spreadSwitch: cannot spread; exception " ^ exnName X ^ " raised")
 
@@ -655,8 +637,8 @@ struct
     fun optList NONE = []
       | optList (SOME r) = [r]
 
-    fun annotate annotations (E'.TR(E'.LETREGION_B{tailApp,B,discharged_phi,body},mt,phi)) =
-        E'.TR(E'.LETREGION_B{tailApp=tailApp, B=B,discharged_phi=discharged_phi,
+    fun annotate annotations (E'.TR(E'.LETREGION_B{tailScope,B,discharged_phi,body},mt,phi)) =
+        E'.TR(E'.LETREGION_B{tailScope=tailScope, B=B,discharged_phi=discharged_phi,
                             body=annotate annotations body},mt,phi)
       | annotate annotations (E'.TR(e,mt,phi)) =
         E'.TR(e,E'.StorageModes(annotations,mt),phi)
@@ -867,8 +849,7 @@ struct
                                    Eff.mkUnion([eps_phi0, Eff.mkGet rho_0, phi1,phi2])),
                          cont, tvs)
           in if simple_application then app
-             else retractScope (not toplevel andalso cont = TAIL andalso
-                                preserve_tail_calls()) app
+             else retractTail toplevel app
           end
         end
 
@@ -886,9 +867,7 @@ struct
 
    | E.LET{pat, bind = e1_ML, scope = e2_ML} =>
         let
-           val skip = cont = TAIL andalso preserve_tail_calls() andalso
-                      tailContext e2_ML
-           val B = pushIfNotTopLevel(toplevel orelse skip,B) (* for retract *)
+           val B = pushIfNotTopLevel(toplevel,B) (* for retract *)
            val (B, t1 as E'.TR(e1, meta, phi1), _, tvs1) = S(B, e1_ML, false, NOTAIL)
            val mus = unMus "S.LET" meta
            fun loop_pat ([], [], B, rse, pat'_list) = (B,rse, rev pat'_list)
@@ -911,7 +890,7 @@ struct
            val (B,rse, pat'_list) = loop_pat(pat, mus, B, rse, [])
            val (B, t2 as E'.TR(e2, meta2, phi2),cont,tvs2) = spreadExp(B,rse,e2_ML,toplevel,cont)
         in
-          finishScope skip (B, E'.TR(E'.LET{pat = pat'_list,
+          retractTail toplevel (B, E'.TR(E'.LET{pat = pat'_list,
                                   bind = t1, scope = t2}, E'.plainMeta meta2, Eff.mkUnion([phi1,phi2])),
                   cont,
                   spuriousJoin tvs1 tvs2)
