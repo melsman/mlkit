@@ -19,6 +19,14 @@ fun refLoop 0 = 0
 (* The recursive argument contains two distinct result regions. *)
 fun advance (0, state) = state
   | advance (n, state) = advance (n-1, (ref n, ref n))
+(* sumTo may pass its list region on a jump. Its eta-expanded wrapper
+ * must allocate that region on each invocation. *)
+fun build 0 = []
+  | build n = n :: build (n-1)
+fun sum ([], acc) = acc
+  | sum (x::xs, acc) = sum (xs, acc+x)
+fun sumTo n = sum (build n,0)
+fun choose b = if b then sumTo else fn n => n
 fun pending 0 = 0
   | pending i = 1 + pending (i-1)
 (* Keep the original scopes for groups that also recurse under a constructor. *)
@@ -62,6 +70,14 @@ SML
       echo "Expected separate regions for the two references in advance ($testname)" >&2
       cat "$testname.log" >&2
       exit 1
+    fi
+    if [ "$flag" = ptc ]; then
+      if ! grep -q 'sumTo\[atbot ' "$testname.log" ||
+         ! sed -n '/fun sumTo /,/fun choose /p' "$testname.log" | grep -q 'jmp sum\['; then
+        echo "Expected a local region in the wrapper and a jump inside sumTo ($testname)" >&2
+        cat "$testname.log" >&2
+        exit 1
+      fi
     fi
     for name in loop refLoop advance pending mixed; do
       expected=$flag

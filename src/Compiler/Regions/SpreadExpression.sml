@@ -213,7 +213,7 @@ struct
         Eff.popAndClean(B')
     end
 
-  datatype cont = TAIL | NOTAIL | KEEP_BODY_SCOPES
+  datatype cont = TAIL | NOTAIL | FIX_RHS
 
   fun retractScope tailScope (B, t as E'.TR(e, mt, phi), cont, tvs) =
     case E'.plainMeta mt of E'.Mus mus =>
@@ -802,7 +802,10 @@ struct
                                                               rho_opt,NONE,NONE), rse)
                                     end) rse
                                 (ListPair.zip(map #1 pat, mus))
-          val bodyCont = if cont = KEEP_BODY_SCOPES then NOTAIL else TAIL
+          (* Only a fix-bound function can receive a promoted region at each
+           * call. An anonymous function would capture the region and share
+           * its allocations across invocations of the closure. *)
+          val bodyCont = if cont = FIX_RHS then TAIL else NOTAIL
           val (B,t1 as E'.TR(e1',meta1, phi1), _, tvs) = spreadExp(B,rse',body,false,bodyCont)
           val mu_list1 = unMus "S.FN" meta1
           val (eps, B) = Eff.freshEps B
@@ -1779,8 +1782,9 @@ good *)
                       | check _ = raise NonTail
                 in (List.app check functions; true) handle NonTail => false
                 end
-            val rhsCont = if proper_rec andalso preserve_tail_calls() andalso
-                             not (tailUsesOnly ()) then KEEP_BODY_SCOPES else NOTAIL
+            val rhsCont =
+                if preserve_tail_calls() andalso (not proper_rec orelse tailUsesOnly ())
+                then FIX_RHS else NOTAIL
             fun spreadRhss B [] = (B,[],[])
               | spreadRhss B ((lvar,regvars_with_rhos,tyvars,tau_ML,constrs,sigma_hat,regvar_opt,bind)::rest) =
                   let
