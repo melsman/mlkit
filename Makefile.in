@@ -510,6 +510,12 @@ check-ptc:
 
 check-compiler: check-ptc
 
+.PHONY: check-region-parameters
+check-region-parameters:
+	SML_LIB="$(CWD)" sh src/Compiler/Regions/tests/check-region-parameters.sh
+
+check-compiler: check-region-parameters
+
 # This execution test needs an X64 runtime (native or via a configured wrapper).
 .PHONY: check-x64-float-copies
 check-x64-float-copies:

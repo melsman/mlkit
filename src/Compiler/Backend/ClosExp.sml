@@ -522,7 +522,7 @@ struct
     val r = ref 0
     fun fresh _ = (r:= !r + 1; Lvars.new_named_lvar ("kn" ^ Int.toString(!r)))
   in
-    fun N(prog as MulExp.PGM{expression = tr,
+    fun N observe (prog as MulExp.PGM{expression = tr,
                              export_datbinds,
                              import_vars,
                              export_vars,
@@ -531,6 +531,7 @@ struct
       let
         fun NTrip ((MulExp.TR(e,metaType,ateffects,mulef))) insert_let =
           let
+            val () = observe e
             fun e_to_t e = MulExp.TR(e,metaType,ateffects,mulef)
             local
               val il0 = RType.mk_il([],[],[])
@@ -1625,7 +1626,36 @@ struct
     (* ------------------------ *)
     (*    Closure Conversion    *)
     (* ------------------------ *)
-    fun ccTrip (MulExp.TR(e,metaType,ateffects,mulef)) env lab cur_rv =
+    (* Use the existing direct allocation paths only when every incoming
+     * handle permits it. Explicit ATTOP overrides the incoming mode. *)
+    fun specialise states (alloc,env) =
+      let
+        open RegionSpecialise
+        val (sma,se) = convert_alloc (alloc,env)
+        fun refine (r,pair) =
+            case states r of
+                [Finite] => ATTOP_LF pair
+              | [Bottom] => ATBOT_LI pair
+              | [Top] => ATTOP_FI pair
+              (* Mixed finite/bottom has no dedicated instruction. *)
+              | ss => if not (List.exists (fn s => s = Bottom) ss) then ATTOP_FF pair
+                      else if not (List.exists (fn s => s = Finite) ss) then SAT_FI pair
+                      else sma
+      in
+        (case (alloc,sma) of
+             (AtInf.SAT (r,_),SAT_FF pair) => refine (r,pair)
+           | (AtInf.SAT (r,_),SAT_FI pair) => refine (r,pair)
+           | (AtInf.ATTOP (r,_),ATTOP_FF pair) =>
+             (case states r of
+                  [Finite] => ATTOP_LF pair
+                | ss => if List.exists (fn s => s = Finite) ss then sma else ATTOP_FI pair)
+           | _ => sma,se)
+      end
+
+    fun translate states =
+      let
+        val convert_site = specialise states
+        fun ccTrip (MulExp.TR(e,metaType,ateffects,mulef)) env lab cur_rv =
       let
         fun ccExp e =
           (case e of
@@ -1672,7 +1702,7 @@ struct
                    handle _ => die "FN"
 
                  val _ = add_new_fn(new_lab, cc, insert_se(ccTrip body env_with_args new_lab NONE))
-                 val (sma,se_sma) = convert_alloc(alloc,env)
+                 val (sma,se_sma) = convert_site(alloc,env)
                  val (smas,ces,ses) = unify_smas_ces_and_ses_free([(sma,se_sma)],ces_and_ses)
 
                  val f64_vars = length (List.filter Lvars.get_ubf64 (#1 free_vars_all))
@@ -1769,7 +1799,7 @@ struct
                    (insert_se(ccTrip scope env_scope lab cur_rv),NONE_SE)
                  else
                    let
-                     val (sma,se_a) = convert_alloc(alloc,env)
+                     val (sma,se_a) = convert_site(alloc,env)
                      val (smas,ces,ses) = unify_smas_ces_and_ses_free([(sma,se_a)],ces_and_ses)
                      val f64_vars = length (List.filter Lvars.get_ubf64 (#1 free_vars_all))
                    in
@@ -1937,7 +1967,7 @@ struct
                  val lv3 = fresh_lvar "exn0-3"
                  val lv4 = fresh_lvar "exn0-4"
                  val env' = CE.declareExcon(excon,(CE.LVAR lv4,CE.NULLARY_EXCON),env)
-                 val (sma,se_a) = convert_alloc(alloc,env)
+                 val (sma,se_a) = convert_site(alloc,env)
                in
                  (LET{pat=[lv1],
                       bind=CCALL{name="__fresh_exname",
@@ -1964,7 +1994,7 @@ struct
                  val lv2 = fresh_lvar "exn0-2"
                  val lv3 = fresh_lvar "exn0-3"
                  val env' = CE.declareExcon(excon,(CE.LVAR lv3,CE.UNARY_EXCON),env)
-                 val (sma,se_a) = convert_alloc(alloc,env)
+                 val (sma,se_a) = convert_site(alloc,env)
                in
                  (LET{pat=[lv1],
                       bind=CCALL{name="__fresh_exname",
@@ -2121,7 +2151,7 @@ struct
                  (ce_res,NONE_SE)
                end
            | MulExp.CON0{con,il,aux_regions,alloc=SOME alloc} =>
-               let val (sma,se_a) = convert_alloc(alloc,env)
+               let val (sma,se_a) = convert_site(alloc,env)
                    val smas_and_ses = List.map (fn alloc => convert_alloc(alloc,env)) aux_regions
                    val (smas,ses',_) = unify_sma_se ((sma,se_a)::smas_and_ses) SEMap.empty
                    val (sma',smas') = split_in_hd_and_tl smas
@@ -2142,7 +2172,7 @@ struct
                end
            | MulExp.CON1({con,il,alloc=SOME alloc},tr) =>
                let
-                 val (sma,se_a) = convert_alloc(alloc,env)
+                 val (sma,se_a) = convert_site(alloc,env)
                  val (ce_arg,se_arg) = ccTrip tr env lab cur_rv
                  val (smas,ces,ses) = unify_smas_ces_and_ses([(sma,se_a)],[(ce_arg,se_arg)])
                in
@@ -2174,7 +2204,7 @@ struct
                let
                  val (ce_excon,se_excon) = lookup_excon env excon
                  val (ce_arg,se_arg) = ccTrip tr env lab cur_rv
-                 val (sma,se_a) = convert_alloc(alloc,env)
+                 val (sma,se_a) = convert_site(alloc,env)
                  val (smas,ces,ses) = unify_smas_ces_and_ses ([(sma,se_a)],[(ce_excon,se_excon),(ce_arg,se_arg)])
                in
                  (insert_ses(RECORD{elems=ces,
@@ -2197,7 +2227,7 @@ struct
            | MulExp.RECORD(SOME alloc, trs) =>
                let
                  val ces_and_ses = List.foldr (fn (tr,b) => ccTrip tr env lab cur_rv::b) [] trs
-                 val (sma,se_a) = convert_alloc(alloc,env)
+                 val (sma,se_a) = convert_site(alloc,env)
                  val (smas,ces,ses) = unify_smas_ces_and_ses([(sma,se_a)],ces_and_ses)
                  fun pair_or_triple_region rho =
                      case Effect.get_place_ty rho of
@@ -2228,7 +2258,7 @@ struct
            | MulExp.BLOCKF64(alloc, trs) =>
                let
                  val ces_and_ses = List.foldr (fn (tr,b) => ccTrip tr env lab cur_rv::b) [] trs
-                 val (sma,se_a) = convert_alloc(alloc,env)
+                 val (sma,se_a) = convert_site(alloc,env)
                  val (smas,ces,ses) = unify_smas_ces_and_ses([(sma,se_a)],ces_and_ses)
                in
                  (insert_ses(BLOCKF64{elems=ces,
@@ -2237,7 +2267,7 @@ struct
                end
            | MulExp.SCRATCHMEM(n,alloc) =>
                let
-                 val (sma,se_a) = convert_alloc(alloc,env)
+                 val (sma,se_a) = convert_site(alloc,env)
                  val (smas,ces,ses) = unify_smas_ces_and_ses([(sma,se_a)],[])
                in
                  (insert_ses(SCRATCHMEM{bytes=n,
@@ -2253,7 +2283,7 @@ struct
            | MulExp.REF(a,tr) =>
                let
                  val (ce,se) = ccTrip tr env lab cur_rv
-                 val (sma,se_sma) = convert_alloc(a,env)
+                 val (sma,se_sma) = convert_site(a,env)
                  val (smas,ces,ses) = unify_smas_ces_and_ses([(sma,se_sma)],[(ce,se)])
                in
                  (insert_ses(REF(one_in_list(smas),one_in_list(ces)),ses),NONE_SE)
@@ -2389,7 +2419,7 @@ struct
                          SOME 0 => die "ccExp (CCALL ...): argument region with size 0"
                        | SOME i => PASS_PTR_TO_MEM(sma,i) :: comp_region_args_sma rest
                        | NONE   => pass_ptr_to_rho "CCALL" (fn () => name) sma :: comp_region_args_sma rest
-                 val smas_and_ses = List.map (fn (alloc,_) => convert_alloc(alloc,env)) rhos_for_result
+                 val smas_and_ses = List.map (fn (alloc,_) => convert_site(alloc,env)) rhos_for_result
                  val i_opts = List.map #2 rhos_for_result
 
                  val ces_and_ses = List.map (fn tr => ccTrip tr env lab cur_rv) trs
@@ -2584,8 +2614,10 @@ struct
       in
         ccExp e
       end (* End ccTrip *)
+      in ccTrip
+      end
   in
-    fun clos_conv(l2clos_exp_env, Fenv,
+    fun clos_conv states (l2clos_exp_env, Fenv,
                   prog as MulExp.PGM{expression = tr,
                                      export_datbinds,
                                      import_vars,
@@ -2605,7 +2637,7 @@ struct
         val global_env = CE.plus (l2clos_exp_env, env_datbind)
         val _ = set_global_env global_env
         val main_lab = fresh_lab "main"
-        val clos_exp = insert_se(ccTrip tr global_env main_lab NONE)
+        val clos_exp = insert_se(translate states tr global_env main_lab NONE)
         val _ = add_new_fn(main_lab,CallConv.mk_cc_fn([],NONE,[]),clos_exp)
         val export_env = CE.plus (env_datbind, (get_frame_env()))
         val export_labs = find_globals_in_env (export_vars) (get_frame_env())
@@ -2642,14 +2674,16 @@ struct
                             export_Psi}) =
     let
       val _ = chat "[Closure Conversion..."
-      val n_prog = N prog
+      val (observe,solve) = RegionSpecialise.collect (#1 export_vars)
+      val n_prog = N observe prog
+      val states = solve ()
       val _ =
         if print_normalized_program_p() then
           display("\nReport: AFTER NORMALIZATION:", PhysSizeInf.layout_pgm n_prog)
         else
           ()
       val Fenv = F n_prog
-      val all = clos_conv (clos_env, Fenv, n_prog)
+      val all = clos_conv states (clos_env, Fenv, n_prog)
       val _ =
         if print_clos_conv_program_p() then
           display("\nReport: AFTER CLOSURE CONVERSION:", layout_clos_prg (#code(all)))
