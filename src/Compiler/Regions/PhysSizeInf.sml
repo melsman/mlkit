@@ -218,8 +218,10 @@ structure PhysSizeInf: PHYS_SIZE_INF =
       fun getOpt (SOME l) = l
         | getOpt NONE = []
 
-      fun ifv (TR(e,_,_,_): (place at,place*mul,unit)trip) : unit =
-        let fun ifv_sw (SWITCH(tr,choices,opt)) = (ifv tr; List.app (ifv o #2) choices;
+      fun ifv observe (TR(e,_,_,_): (place at,place*mul,unit)trip) : unit =
+        let val () = observe e
+            val ifv = ifv observe
+            fun ifv_sw (SWITCH(tr,choices,opt)) = (ifv tr; List.app (ifv o #2) choices;
                                                    case opt of SOME tr => ifv tr | NONE => ())
         in case e
              of VAR _ => ()
@@ -306,8 +308,8 @@ structure PhysSizeInf: PHYS_SIZE_INF =
 
     in (*local*)
       val reset_fvs : unit -> unit = reset_fvs
-      fun insert_free_vars (tr, import_vars, export_vars) =
-        (ifv tr;
+      fun insert_free_vars observe (tr, import_vars, export_vars) =
+        (ifv observe tr;
          import_vars :=
          SOME let val (_, _, export_rhos) = export_vars
                   val _ = List.app mark_place export_rhos
@@ -391,17 +393,11 @@ structure PhysSizeInf: PHYS_SIZE_INF =
     val layout_env = LvarMap.layoutMap {start="psi_env: {", finish="}",sep=",",eq=" -> "}
       (PP.LEAF o Lvars.pr_lvar) layout_range
 
-    (*
-     * We build a graph, with one node for each binding occurrence of a
-     * region variable with logical size 1.  The info of each node is the
-     * minimum physical size of the region (updated by each '... at rho' where
-     * rho is a region variable with logical size 1).  There is an edge
-     * between two nodes, if and only if the physical size of the
-     * region corresponding to the first node shall be greater than or
-     * equal to the physical size of the region corresponding to the second
-     * node. When the graph has been evaluated using function eval_psi_graph,
-     * each node contains the physical size of the region it corresponds to.
-     *)
+    (* A node represents a bounded region, either by multiplicity or by
+     * reuse after a guaranteed reset. Its size must accommodate the largest
+     * individual allocation and every formal to which it is passed. Edges
+     * run from actual to formal. Collapsing cycles before taking maxima
+     * propagates the size requirements through recursive calls. *)
 
     type psi_info = phsize ref
     val psi_graph : psi_info DiGraph.graph ref = ref (DiGraph.mk_graph ())
@@ -429,7 +425,7 @@ structure PhysSizeInf: PHYS_SIZE_INF =
 
     (* --------------------------------------------------------------------------------
      * psi_env: (intern)
-     *   An environment which maps (only) regvars with logical size 1
+     *   An environment which maps regions requiring finite storage
      *   to nodes in the graph.
      * -------------------------------------------------------------------------------- *)
 
@@ -451,13 +447,13 @@ structure PhysSizeInf: PHYS_SIZE_INF =
 
     fun psi_add_edge (actual_regvar,formal_regvar) =
       case (psi_lookup actual_regvar, psi_lookup formal_regvar)
-        of (SOME n1, SOME n2) => (* both regvars have mul 1 *)
+        of (SOME n1, SOME n2) => (* both sizes are bounded *)
           if DiGraph.eq_nodes(n1,n2) then ()
           else DiGraph.mk_edge(n1,n2)
          (* the actual must have physical size greater than or equal to
           * physical size of the formal *)
-         | (NONE, SOME n2) => () (* actual mul infinite, formal mul 1 *)
-         | (NONE, NONE) => ()    (* both regvars have mul infinite *)
+         | (NONE, SOME n2) => () (* infinite actual, bounded formal *)
+         | (NONE, NONE) => ()    (* both sizes unbounded *)
          | (SOME n1, NONE) => () (* formal mul infinite, actual mul finite. This
                                   * is ok. Applying a curried function, for instance,
                                   * to one argument, may not cause any allocation.
@@ -764,7 +760,7 @@ structure PhysSizeInf: PHYS_SIZE_INF =
      * -------------------------------------------------------------- *)
 
     fun psi (pp_counter : unit -> pp, env : env,
-             PGM{expression=tr,
+             pgm as PGM{expression=tr,
                  export_datbinds,
                  import_vars,
                  export_vars,
@@ -775,7 +771,13 @@ structure PhysSizeInf: PHYS_SIZE_INF =
         val _ = reset()   (* reset free_vars-buckets, graph
                            * and the internal environment *)
 
-        val _ = insert_free_vars (tr, import_vars, export_vars)     (* Insert free variables *)
+        (* Collect the original SMA modes before a redundant initial reset
+         * becomes ATTOP. Reusable slots join the ordinary size graph without
+         * changing logical multiplicities or the exported calling convention. *)
+        val (observe,solve) = RegionReuse.collect export_vars
+        val () = insert_free_vars observe (tr, import_vars, export_vars)
+        val () = solve psi_declare
+        val PGM{expression=tr,...} = AtInf.eliminate_empty_resets pgm
         val _ = psi_tr env tr                                       (* Build graph *)
         val _ = eval_psi_graph()                                    (* Evaluate graph *)
         val tr1 = ips pp_counter tr                                 (* Transform trip *)

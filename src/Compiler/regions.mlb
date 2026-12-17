@@ -65,7 +65,8 @@ in
            local open Pickle in Regions/DropRegions.sml end
         end
         local open Pickle
-        in Regions/PhysSizeInf.sml
+        in Regions/RegionReuse.sml
+           Regions/PhysSizeInf.sml
            Regions/RegionFlowGraphProfiling.sml
         end
      end

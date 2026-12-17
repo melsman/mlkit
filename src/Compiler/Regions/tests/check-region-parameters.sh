@@ -42,23 +42,24 @@ in
 end
 SML
 
+expect() {
+  grep -Eq "$1" "$name.ir" || {
+    echo "Expected $1 in $name" >&2
+    cat "$name.log" >&2
+    exit 1
+  }
+}
+
 for mode in no_gc gc gengc; do
   for flag in specialise_region_parameters no_specialise_region_parameters; do
     name=$mode-$flag
     cp parameters.sml "$name.sml"
-    "$MLKIT" "-$mode" -ptc "--$flag" -no_basislib -no_unbox_funargs \
+    "$MLKIT" "-$mode" -ptc --no_reuse_region_storage "--$flag" -no_basislib -no_unbox_funargs \
       -max_inl_sz 0 -Pccp -c "$name.sml" > "$name.log" 2>&1 || {
       cat "$name.log" >&2
       exit 1
     }
     tr -d '[:space:]' < "$name.log" > "$name.ir"
-    expect() {
-      grep -Eq "$1" "$name.ir" || {
-        echo "Expected $1 in $name" >&2
-        cat "$name.log" >&2
-        exit 1
-      }
-    }
     expect '\(3,4\)sat_ff'
     if [ "$flag" = specialise_region_parameters ]; then
       expect '\(1,2\)attop_lf'
@@ -70,6 +71,45 @@ for mode in no_gc gc gengc; do
       expect '\(5,6\)sat_ff'
       expect '\(7,8\)sat_ff'
       expect '\([^(),]+,[^(),]+\)sat_fi'
+    fi
+  done
+done
+
+# A private accumulator can reuse one slot. A growing list and an
+# exported accumulator must keep their infinite regions.
+cat > reuse.sml <<'SML'
+infix + -
+infixr 5 ::
+local
+  fun loop (0,x) = x
+    | loop (n,x) = loop (n-1,n+x)
+  fun build 0 = []
+    | build n = n :: build (n-1)
+in
+  val answer = loop (10,0)
+  val list = build 10
+end
+fun public (0,x) = x
+  | public (n,x) = public (n-1,n+x)
+val other = public (10,0)
+SML
+
+for mode in no_gc gc gengc; do
+  for flag in reuse_region_storage no_reuse_region_storage; do
+    name=$mode-$flag
+    cp reuse.sml "$name.sml"
+    "$MLKIT" "-$mode" -ptc "--$flag" -no_basislib -no_unbox_funargs \
+      -max_inl_sz 0 -Ppse -c "$name.sml" > "$name.log" 2>&1 || {
+      cat "$name.log" >&2
+      exit 1
+    }
+    tr -d '[:space:]' < "$name.log" > "$name.ir"
+    expect 'funpublic\[r[0-9]+:inf\]'
+    expect 'funbuild\[r[0-9]+:inf\]'
+    if [ "$flag" = reuse_region_storage ]; then
+      expect 'funloop\[r[0-9]+:[1-9][0-9]*\]'
+    else
+      expect 'funloop\[r[0-9]+:inf\]'
     fi
   done
 done
