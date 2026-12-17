@@ -1782,8 +1782,15 @@ good *)
                       | check _ = raise NonTail
                 in (List.app check functions; true) handle NonTail => false
                 end
+            (* Promotion can expose a local allocation or mutation in an
+             * arrow effect. Keep the original observation scopes throughout
+             * a constrained group since recursive calls propagate effects
+             * between its members. *)
+            fun constrained (_,_,_,_,cs,_,_,_) = not (null cs)
             val rhsCont =
-                if preserve_tail_calls() andalso (not proper_rec orelse tailUsesOnly ())
+                if preserve_tail_calls() andalso
+                   not (List.exists constrained functions) andalso
+                   (not proper_rec orelse tailUsesOnly ())
                 then FIX_RHS else NOTAIL
             fun spreadRhss B [] = (B,[],[])
               | spreadRhss B ((lvar,regvars_with_rhos,tyvars,tau_ML,constrs,sigma_hat,regvar_opt,bind)::rest) =
