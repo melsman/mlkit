@@ -98,6 +98,7 @@ in
         Backend/BackendInfo.sml
         local open Pickle in Backend/ClosConvEnv.sml end
         Backend/CallConv.sml
+        Backend/RegionSpecialise.sml
         Backend/ClosExp.sml
      end
      local open Edlib in Backend/JumpTables.sml end
