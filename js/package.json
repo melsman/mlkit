@@ -2,6 +2,6 @@
   "name": "smltojs-online-build",
   "private": true,
   "devDependencies": {
-    "terser": "5.51.2"
+    "terser": "5.51.3"
   }
 }
