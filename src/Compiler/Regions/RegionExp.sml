@@ -75,7 +75,7 @@ datatype ('a,'b) LambdaPgm = PGM of
                       body : ('a,'b)trip,
                       alloc: 'a,
 		      free: (lvar list * excon list) option}  (*region inference without dangling pointers*)
-       | LETREGION_B of {B: effect list ref, discharged_phi: effect list ref, body: ('a,'b)trip}
+       | LETREGION_B of {tailScope: bool, B: effect list ref, discharged_phi: effect list ref, body: ('a,'b)trip}
        | LET      of {pat : (lvar * (tyvar*effect option) list * Type * place option) list,   (* memo: delete tyvar list *)
 		      bind : ('a,'b)trip,
 		      scope: ('a,'b)trip}

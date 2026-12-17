@@ -213,31 +213,31 @@ struct
         Eff.popAndClean(B')
     end
 
-  datatype cont = TAIL | NOTAIL
+  datatype cont = TAIL | NOTAIL | FIX_RHS
 
-  fun retract (B, t as E'.TR(e, mt, phi), cont, tvs) =
+  fun retractScope tailScope (B, t as E'.TR(e, mt, phi), cont, tvs) =
     case E'.plainMeta mt of E'.Mus mus =>
-    if false andalso preserve_tail_calls() andalso cont = TAIL then   (* (Eff.restrain B, t, TAIL) *)
-      let val free_rhos_and_epss = R.ann_mus mus []
-          val B = List.foldl (uncurry (Eff.lower(Eff.level B - 1)))
-                             B free_rhos_and_epss
-          val B = List.foldl (uncurry (Eff.lower(Eff.level B - 1)))
-                             B (Eff.topLayer B)
-(*          val B = List.foldl (fn (eff,B) => Eff.lower 1 eff B) B (Eff.topLayer B) *)
-      in (#2 (Eff.pop B), t, TAIL, tvs)
-      end
-    else
     let
+      (* Mark the scope here and promote in RegInf after instantiation.
+       * Earlier promotion can merge distinct result regions as secondary
+       * regions when the recursive scheme is first generalised. *)
       val (B_discharge,B_keep) = Below(B, mus)
       val phi' = Eff.mkUnion([])
       val (discharged_phi,_) = Eff.observeDelta(Eff.level B_keep, Eff.Lf[phi],phi')
       (* phi' updated to contain observed effect *)
-    in (B_keep, E'.TR(E'.LETREGION_B{B= ref B_discharge,
+    in (B_keep, E'.TR(E'.LETREGION_B{tailScope=tailScope, B= ref B_discharge,
                                      discharged_phi = ref discharged_phi,
                                      body = t}, E'.Mus mus, phi'),
-        NOTAIL, tvs)
+        if tailScope then TAIL else NOTAIL, tvs)
     end
     | _ => (B, t, cont, tvs)
+
+  fun retract args = retractScope false args
+
+  (* Propagate a tail call out through its enclosing lets and switches.
+   * Keep each observation level for effects and non-allocating regions. *)
+  fun retractTail toplevel (args as (_,_,cont,_)) =
+      retractScope (not toplevel andalso cont = TAIL andalso preserve_tail_calls()) args
 
   val count_RegEffClos = ref 0 (* for statistics (toplas submission) *)
 
@@ -565,7 +565,7 @@ struct
       | meetSwitch _    _    = NOTAIL
 
     fun spreadSwitch (B:cone) spread con excon_mus
-                     (E.SWITCH(e0: E.LambdaExp,
+                     (sw as E.SWITCH(e0: E.LambdaExp,
                                choices: ('c * E.LambdaExp) list,
                                last: E.LambdaExp option),toplevel,cont)
         : cone * (place,unit)E'.trip * cont * tyvar list =
@@ -617,7 +617,7 @@ struct
                    | NONE => phis
       val e' = E'.SWITCH(t0,ListPair.zip(map #1 choices, new_choices), new_last)
     in
-      retract(B,E'.TR(con(e'), metatype, Eff.mkUnion phis), contAcc, tvsAcc)
+      retractTail toplevel (B,E'.TR(con(e'), metatype, Eff.mkUnion phis), contAcc, tvsAcc)
     end handle X as Report.DeepError _ => raise X
              | X => die ("spreadSwitch: cannot spread; exception " ^ exnName X ^ " raised")
 
@@ -639,8 +639,8 @@ struct
     fun optList NONE = []
       | optList (SOME r) = [r]
 
-    fun annotate annotations (E'.TR(E'.LETREGION_B{B,discharged_phi,body},mt,phi)) =
-        E'.TR(E'.LETREGION_B{B=B,discharged_phi=discharged_phi,
+    fun annotate annotations (E'.TR(E'.LETREGION_B{tailScope,B,discharged_phi,body},mt,phi)) =
+        E'.TR(E'.LETREGION_B{tailScope=tailScope, B=B,discharged_phi=discharged_phi,
                             body=annotate annotations body},mt,phi)
       | annotate annotations (E'.TR(e,mt,phi)) =
         E'.TR(e,E'.StorageModes(annotations,mt),phi)
@@ -802,7 +802,11 @@ struct
                                                               rho_opt,NONE,NONE), rse)
                                     end) rse
                                 (ListPair.zip(map #1 pat, mus))
-          val (B,t1 as E'.TR(e1',meta1, phi1), _, tvs) = spreadExp(B,rse',body,false,TAIL)
+          (* Only a fix-bound function can receive a promoted region at each
+           * call. An anonymous function would capture the region and share
+           * its allocations across invocations of the closure. *)
+          val bodyCont = if cont = FIX_RHS then TAIL else NOTAIL
+          val (B,t1 as E'.TR(e1',meta1, phi1), _, tvs) = spreadExp(B,rse',body,false,bodyCont)
           val mu_list1 = unMus "S.FN" meta1
           val (eps, B) = Eff.freshEps B
           val _ = Eff.edge(eps, phi1)
@@ -847,15 +851,12 @@ struct
             val B = R.unify_mus (mus2,mus2') B
             val tvs = spuriousJoin tvs1 tvs2
         in
-          if simple_application then
-            (B, E'.TR(E'.APP(t1,t2), E'.Mus mus1,
-                      Eff.mkUnion([eps_phi0, Eff.mkGet rho_0, phi1,phi2])),
-             cont,
-             tvs)
-          else retract(B, E'.TR(E'.APP(t1,t2), E'.Mus mus1,
-                                Eff.mkUnion([eps_phi0, Eff.mkGet rho_0, phi1,phi2])),
-                       cont,
-                       tvs)
+          let val app = (B, E'.TR(E'.APP(t1,t2), E'.Mus mus1,
+                                   Eff.mkUnion([eps_phi0, Eff.mkGet rho_0, phi1,phi2])),
+                         cont, tvs)
+          in if simple_application then app
+             else retractTail toplevel app
+          end
         end
 
    | E.LET{pat=nil, bind = e1_ML, scope = e2_ML} =>   (* wild card *)
@@ -895,7 +896,7 @@ struct
            val (B,rse, pat'_list) = loop_pat(pat, mus, B, rse, [])
            val (B, t2 as E'.TR(e2, meta2, phi2),cont,tvs2) = spreadExp(B,rse,e2_ML,toplevel,cont)
         in
-          retract(B, E'.TR(E'.LET{pat = pat'_list,
+          retractTail toplevel (B, E'.TR(E'.LET{pat = pat'_list,
                                   bind = t1, scope = t2}, E'.plainMeta meta2, Eff.mkUnion([phi1,phi2])),
                   cont,
                   spuriousJoin tvs1 tvs2)
@@ -1767,6 +1768,30 @@ good *)
                 case functions of
                     [f] => proper_recursive f
                   | _ => true (* mutually declared functions are proper recursive *)
+            (* A secondary region added to a recursive scheme must also be
+             * accounted for at non-tail instances. Until multiplicity inference
+             * supports that case, keep scopes in groups with non-tail uses. *)
+            fun tailUsesOnly () =
+                let val names = Lvarset.lvarsetof (map #1 functions)
+                    exception NonTail
+                    fun visit LB.TAIL (E.APP(E.VAR _,arg,_)) = visit LB.NOTAIL arg
+                      | visit _ (E.VAR{lvar,...}) =
+                        if Lvarset.member(lvar,names) then raise NonTail else ()
+                      | visit t e = LB.app_lamb_tail visit t e
+                    fun check (_,_,_,_,_,_,_,E.FN{body,...}) = visit LB.TAIL body
+                      | check _ = raise NonTail
+                in (List.app check functions; true) handle NonTail => false
+                end
+            (* Promotion can expose a local allocation or mutation in an
+             * arrow effect. Keep the original observation scopes throughout
+             * a constrained group since recursive calls propagate effects
+             * between its members. *)
+            fun constrained (_,_,_,_,cs,_,_,_) = not (null cs)
+            val rhsCont =
+                if preserve_tail_calls() andalso
+                   not (List.exists constrained functions) andalso
+                   (not proper_rec orelse tailUsesOnly ())
+                then FIX_RHS else NOTAIL
             fun spreadRhss B [] = (B,[],[])
               | spreadRhss B ((lvar,regvars_with_rhos,tyvars,tau_ML,constrs,sigma_hat,regvar_opt,bind)::rest) =
                   let
@@ -1774,7 +1799,7 @@ good *)
                       val B = Eff.push B
 (*                      val () = print ("spreadFcns - length(regvars_with_rhos) = " ^ Int.toString (length regvars_with_rhos) ^ "\n") *)
                       val rse1' = List.foldl (fn ((rv,rho),rse) => RSE.declareRegVar(rv,rho,rse)) rse1 regvars_with_rhos
-                      val (B, t1 as E'.TR(_, meta1, phi1),_,tvs') = spreadExp(B,rse1', bind,false,NOTAIL)
+                      val (B, t1 as E'.TR(_, meta1, phi1),_,tvs') = spreadExp(B,rse1', bind,false,rhsCont)
                       val B = List.foldl (fn (c,B) => R.enforceConstraint (RSE.lookupRegVar rse1')
                                                                           deepError c B) B constrs
 

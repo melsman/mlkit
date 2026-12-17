@@ -1351,6 +1351,14 @@ struct
       in fn effect => fn B => low(effect,B)
       end
 
+  (* Move only regions with a put effect out of a tail scope. Keep its observation
+   * level for the arrow effects needed by multiplicity inference. *)
+  fun lowerTopRegions phi B =
+      let val outer = level B - 1
+          fun move (node,B) = if is_put node then lower outer (rho_of node) B else B
+      in List.foldl move B (G.nodes(G.subgraph [phi]))
+      end
+
   fun lower_delta level delta B =
       case delta of
           Lf(l: effect list) =>

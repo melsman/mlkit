@@ -504,6 +504,12 @@ check-empty-region-resets:
 
 check-compiler: check-empty-region-resets
 
+.PHONY: check-ptc
+check-ptc:
+	SML_LIB="$(CWD)" sh src/Compiler/Regions/tests/check-ptc.sh
+
+check-compiler: check-ptc
+
 # This execution test needs an X64 runtime (native or via a configured wrapper).
 .PHONY: check-x64-float-copies
 check-x64-float-copies:

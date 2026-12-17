@@ -241,6 +241,7 @@ signature EFFECT = sig
      it is moved to the lower level in the cone.
   *)
 
+  val lowerTopRegions   : effect -> cone -> cone
   val lower             : int -> effect -> cone -> cone
   val lower_delta       : int -> delta_phi -> cone -> cone
 

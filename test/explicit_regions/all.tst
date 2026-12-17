@@ -76,6 +76,7 @@ effty1.sml            ccl ecte nobasislib noopt  (* A function with a local effe
 
 nomut-err.sml         ccl ecte nobasislib noopt  (* Violation of nomut constraint on function *)
 nomut-ok.sml                   nobasislib noopt  (* Satisfiability of nomut constraint on function *)
+noput-ok.sml                   nobasislib noopt  (* Local allocation in a helper called in tail position *)
 
 nomut2-err.sml        ccl ecte nobasislib noopt  (* Violation of nomut constraint on function instantiation *)
 
