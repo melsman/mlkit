@@ -464,6 +464,18 @@ next_untagged_value(uintptr_t* s, uintptr_t* a) {
   return s;
 }
 
+#ifdef ENABLE_GEN_GC
+/* Promotions can advance g1.a before or during the minor root scan.
+ * Only scan objects present at entry. The scan stack visits promoted
+ * objects, so scanning them here too could evacuate a to-space pointer.
+ * Check the end first: it may be one past the last page. */
+static inline int
+is_old_root(uintptr_t *p, const Gen *g1)
+{
+  return p != g1->a && p < get_rp_header(p)->colorPtr;
+}
+#endif
+
 /* --------------------------------------------------------------
  * Find allocated bytes in generations/regions; for measurements
  * -------------------------------------------------------------- */
@@ -1529,7 +1541,7 @@ MLKIT_TP_GC_SECTION gc(Context ctx, uintptr_t **sp, size_t reg_map)
 	value_ptr = ((uintptr_t *)clear_fp(r->g1.fp))+HEADER_WORDS_IN_REGION_PAGE - 1;
 	// evacuate content of refs in g1
 	// refs occupies one word only!
-	while ( (value_ptr + 1) != r->g1.a )
+	while (is_old_root(value_ptr + 1, &r->g1))
 	  {
            #if PROFILING
 	    value_ptr += sizeObjectDesc;
@@ -1544,7 +1556,7 @@ MLKIT_TP_GC_SECTION gc(Context ctx, uintptr_t **sp, size_t reg_map)
 
 	value_ptr = ((uintptr_t *)clear_fp(r->g1.fp))+HEADER_WORDS_IN_REGION_PAGE;
 	// Mutable regions hold arrays and records; record tags describe raw prefixes.
-	while ( (value_ptr) != r->g1.a )
+	while (is_old_root(value_ptr, &r->g1))
 	  {
            #if PROFILING
 	    value_ptr += sizeObjectDesc;
@@ -1784,25 +1796,8 @@ MLKIT_TP_GC_SECTION gc(Context ctx, uintptr_t **sp, size_t reg_map)
   // Unmark all tospace bits in region pages in regions on the stack
   // Update colorPtr in all region pages.
 
-  // MEMO: I don't understand why old generation pages are marked
-  // during a minor collection - all what should be necessary is to
-  // update colorPtr to the generation allocation pointer in last
-  // pages in old generation, but this should happen before garbage
-  // collection; the colorPtr is used in old generations only to help gc
-  // determine that an object points into to-space. mael 2005-03-19
-
-  // MEMO: It is not nice that we need to run through all pages during
-  // a minor collection - this means that we basically traverse ALL
-  // live data during a minor collection. A better solution would be
-  // the following: During a minor collection, the colorPtr is used as
-  // the sole mechanism for determining if an object in an old
-  // generation is part of to-space (allocated memory during
-  // gc). After gc, we mark black all non-black data in old generation
-  // pages. This can be done efficiently, by storing information about
-  // old-generation last-pages before gc proper, so that the
-  // information is available after gc. mael 2005-03-19
-
-
+  // The next minor collection uses colorPtr both to recognise
+  // forwarding pointers and to bound the old-generation root scan.
   for( r = TOP_REGION ; r ; r = r->p )
     {
       clear_tospace_bit_and_set_colorPtr_in_gen(&(r->g0));
