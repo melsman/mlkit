@@ -6790,11 +6790,26 @@ The marker \kw{--RTS} ends all runtime parsing and is removed. The marker
 Everything following either marker is passed literally, including \kw{+RTS}.
 Unknown options and missing option values inside a runtime block are errors.
 
-GC runtimes support the options \kw{-disable\_gc}, \kw{-verbose\_gc}, \kw{-report\_gc}, and
-\kw{-heap\_to\_live\_ratio}; generational GC also supports \kw{-only\_major\_gc}.
+The options \kw{-disable\_gc}, \kw{-verbose\_gc}, and \kw{-report\_gc}
+control collection and reporting. Use \kw{-heap\_to\_live\_ratio} to set the
+heap-to-live ratio. The generational collector also supports
+\kw{-only\_major\_gc}.
 Runtime help lists only options supported by the linked runtime. The compiler's
 \kw{-rp} remains a compiler option; a runtime block on the compiler command
 line instead configures the runtime executing the compiler itself.
+
+By default, the collector can use extra region pages to reduce the time
+spent collecting. The adaptive threshold ranges from the ordinary
+live-page threshold to twice that amount. This limit applies only to the
+collection threshold. Use \kw{+RTS -no\_adaptive\_gc -RTS} to restore the
+ordinary policy. The option \kw{-adaptive\_gc} enables adaptation again.
+
+After at least four collections and 5\,ms of process CPU time, the runtime
+increases the threshold by 50\% if collection took more than 6\% of that
+time or decreases it by 25\% if collection took less than 2\%. Otherwise,
+the threshold stays unchanged. An increase in the ordinary threshold starts a new measurement
+window. With generational collection, both minor and major collections
+contribute to the cost, but only major collections can raise the lower bound.
 
 \part{System Reference}
 

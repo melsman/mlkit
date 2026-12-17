@@ -145,7 +145,12 @@ for compiler in "$MLKIT_ARM64" "$REML_ARM64"; do
     case "$flags" in *gc*) report_flags="-report_gc";; *) report_flags="";; esac
     ./gc-roots +RTS $profile_flags $report_flags > actual 2> gc-report.log
     cmp gc-expected actual
-    if [ -n "$report_flags" ]; then grep -Eq "[1-9][0-9]* collections" gc-report.log; fi
+    if [ -n "$report_flags" ]; then
+      grep -Eq "[1-9][0-9]* collections" gc-report.log
+      ./gc-roots +RTS $profile_flags -no_adaptive_gc -report_gc > actual 2> gc-report.log
+      cmp gc-expected actual
+      grep -Eq "[1-9][0-9]* collections" gc-report.log
+    fi
     "$compiler" $default_gc --no_basislib --no_delete_target_files $flags $extra_gc -o gc-frames gc-frames.sml >> integration.log 2>&1
     ./gc-frames +RTS $profile_flags > actual
     cmp gc-expected actual
