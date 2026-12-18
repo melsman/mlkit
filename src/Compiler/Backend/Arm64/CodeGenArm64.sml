@@ -813,16 +813,27 @@ struct
     | fieldInto (Address l) code = addressInto (l,X 16) code
   fun recordWithUntagInto untag fsz pat alloc prefix elems code =
     let
-      val (region,mode) = regionArg alloc
+      val (region,_) = regionArg alloc
       val untag = untag andalso tagged() andalso not(tagPairs())
-      val skip = localFresh()
+      (* Only infinite regions omit the header. Keep the original field
+       * offsets because allocation adjusts the base for untagged objects. *)
+      val dynamic = untag andalso regionKind alloc = 2
+      fun headerInto frame emit code =
+        if untag andalso regionKind alloc = 1 then code
+        else if dynamic then
+          let val skip = localFresh()
+          in (readInto frame region (X 17)
+              ++ instruction A.tbnz (R(X 17),I(0),L(skip))
+              ++ emit ++ one (Label skip)) code
+          end
+        else emit code
       fun mentions dst (SS.PHREG_ATY src) = src = dst
         | mentions _ _ = false
       val resident = case pat of
           SS.PHREG_ATY (dst as X n) =>
             if List.exists (fn r => r = n) AbiArm64.allocatableGPRs andalso
                not(List.exists (mentions dst) elems) andalso
-               not(untag andalso mentions dst region) then SOME dst else NONE
+               not(dynamic andalso mentions dst region) then SOME dst else NONE
         | _ => NONE
       val words = if untag then length elems else length prefix+length elems
     in
@@ -834,11 +845,10 @@ struct
                 SS.PHREG_ATY src => storeInto (src,dst,8*(i+length prefix)) code
               | _ => (readInto fsz a (X 16)
                    ++ storeInto (X 16,dst,8*(i+length prefix))) code) code elems
-            val code = foldri (fn (i,fragment,code) =>
+            fun emit code = foldri (fn (i,fragment,code) =>
               (fieldInto fragment ++ storeInto (X 16,dst,8*i)) code)
-              (Label skip :: code) prefix
-            val code = if untag then (readInto fsz region (X 17)
-               ++ instruction A.tbnz (R(X 17),I(0),L(skip))) code else code
+              code prefix
+            val code = headerInto fsz emit code
           in
             (allocateInRegionInto fsz alloc words untag
              ++ moveInto (X 16,dst)) code
@@ -852,13 +862,12 @@ struct
               (readInto (fsz+2) a (X 16)
                  ++ loadInto (SP,0,X 17)
                  ++ storeInto (X 16,X 17,8*(i+length prefix))) code) code elems
-            val code = foldri (fn (i,fragment,code) =>
+            fun emit code = foldri (fn (i,fragment,code) =>
               (fieldInto fragment
                  ++ loadInto (SP,0,X 17)
                  ++ storeInto (X 16,X 17,8*i)) code)
-              (Label skip :: code) prefix
-            val code = if untag then (readInto (fsz+2) region (X 17)
-               ++ instruction A.tbnz (R(X 17),I(0),L(skip))) code else code
+              code prefix
+            val code = headerInto (fsz+2) emit code
           in
             (allocateInRegionInto fsz alloc words untag
              ++ stackInto (true,16)
@@ -2759,15 +2768,18 @@ struct
     | LS.ASSIGN {pat,bind = LS.PASS_PTR_TO_RHO{sma}} =>
         let
           val (a,mode) = regionArg sma
-          val code = writeInto fsz pat (X 16) code
-          val code = (case mode of
-              0 =>
-                A.and_ (R(X 16),R(X 16),I(~3)) :: code
-              | 2 =>
-                A.orr (R(X 16),R(X 16),I(2)) :: code
-              | _ => code)
+          val (dst,finish) = destinationInto fsz pat (X 16)
+          (* SAT forwards the handle unchanged, often in the same register. *)
+          val code = finish code
         in
-          readInto fsz a (X 16) code
+          case mode of
+              1 => readInto fsz a dst code
+            | _ =>
+              let val (src,prepare) = operandInto fsz a (X 16)
+                  val setMode = if mode = 0 then A.and_ (R(dst),R(src),I(~3))
+                                else A.orr (R(dst),R(src),I(2))
+              in prepare (setMode :: code)
+              end
         end
     | LS.ASSIGN {pat,bind = LS.CON0{con,con_kind,aux_regions,alloc}} =>
         let
