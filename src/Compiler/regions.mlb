@@ -65,7 +65,8 @@ in
            local open Pickle in Regions/DropRegions.sml end
         end
         local open Pickle
-        in Regions/PhysSizeInf.sml
+        in Regions/RegionReuse.sml
+           Regions/PhysSizeInf.sml
            Regions/RegionFlowGraphProfiling.sml
         end
      end
@@ -98,6 +99,7 @@ in
         Backend/BackendInfo.sml
         local open Pickle in Backend/ClosConvEnv.sml end
         Backend/CallConv.sml
+        Backend/RegionSpecialise.sml
         Backend/ClosExp.sml
      end
      local open Edlib in Backend/JumpTables.sml end
