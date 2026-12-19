@@ -1652,9 +1652,16 @@ struct
            | _ => sma,se)
       end
 
-    fun translate states =
+    fun translate (states,plans) =
       let
-        val convert_site = specialise states
+        val convert_site = if RegionSpecialise.enabled () then specialise states else convert_alloc
+        fun physical l xs =
+            case Lvars.Map.lookup plans l of
+                NONE => xs
+              | SOME groups =>
+                let val v = Vector.fromList xs
+                in map (fn g => Vector.sub(v,hd g)) groups
+                end
         fun ccTrip (MulExp.TR(e,metaType,ateffects,mulef)) env lab cur_rv =
       let
         fun ccExp e =
@@ -1765,11 +1772,20 @@ struct
                          (map (fn (lv,lab,formals) => (lv,CE.FIX(lab,SOME(CE.LVAR lv_sclos_fn),shared_clos_size,formals))) lvars_labels_formals)
                      val lv_rv = fresh_lvar("rv")
                      val (reg_args, env_with_rv) =
-                         List.foldr (fn ((place,_),(lvs,env)) =>
-                                        let val lv = fresh_lvar "regarg"
-                                        in (lv::lvs, CE.declareRho(place,CE.LVAR lv,env))
-                                        end)
-                                    (nil,env_with_funs) formals
+                         let
+                           fun bind (places,(lvs,e)) =
+                               let val lv = fresh_lvar "regarg"
+                               in (lv::lvs,List.foldl (fn (r,e) => CE.declareRho(r,CE.LVAR lv,e)) e places)
+                               end
+                         in
+                           case Lvars.Map.lookup plans lvar of
+                               NONE => List.foldr (fn ((r,_),acc) => bind ([r],acc)) ([],env_with_funs) formals
+                             | SOME groups =>
+                               let val rs = Vector.fromList (map #1 formals)
+                               in List.foldr (fn (g,acc) => bind (map (fn i => Vector.sub(rs,i)) g,acc))
+                                    ([],env_with_funs) groups
+                               end
+                         end
                      val env_with_rho_kind =
                           (env_with_rv plus_decl_with CE.declareRhoKind)
                           (map (fn (place,phsize) => (place,mult("f",phsize))) formals)
@@ -1829,6 +1845,7 @@ struct
 
                  val (ce_clos,ces_arg,ses,lab_f) = compile_letrec_app env lvar ces_and_ses
                  val () = if Flags.is_on "region_profile" then flowCall lab lab_f rhos_actuals else ()
+                 val rhos_actuals = physical lvar rhos_actuals
                in
                    let val smas_regvec_and_ses = List.map (fn alloc => convert_alloc(alloc,env)) rhos_actuals
                        val (smas,ses_sma,_) = unify_sma_se smas_regvec_and_ses SEMap.empty
@@ -1880,6 +1897,7 @@ struct
 
                  val (ce_clos,ces_arg,ses,lab_f) = compile_letrec_app env lvar ces_and_ses
                  val () = if Flags.is_on "region_profile" then flowCall lab lab_f rhos_actuals else ()
+                 val rhos_actuals = physical lvar rhos_actuals
                  val (smas,ses_sma) =
                    let val smas_regvec_and_ses = List.map (fn alloc => convert_alloc(alloc,env)) rhos_actuals
                        val (smas,ses_sma,_) = unify_sma_se smas_regvec_and_ses SEMap.empty

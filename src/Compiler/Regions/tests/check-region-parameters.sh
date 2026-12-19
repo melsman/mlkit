@@ -113,3 +113,43 @@ for mode in no_gc gc gengc; do
     fi
   done
 done
+
+# Both list results escape into the same region. The recursive call
+# forwards those two handles but supplies a fresh region for the pair.
+# A caller with distinct destinations or an exported entry prevents sharing.
+cat > lists.sml <<'SML'
+infix + -
+infixr 5 ::
+fun build 0 = ([],[])
+  | build n = let val (xs,ys) = build (n-1)
+              in (n::xs,(n+1)::ys)
+              end
+SML
+for example in shared distinct public; do
+  {
+    if [ "$example" != public ]; then echo local; fi
+    cat lists.sml
+    if [ "$example" != public ]; then echo in; fi
+    echo 'val (a,b) = build 8'
+    if [ "$example" = distinct ]; then
+      echo 'val c = case build 4 of (x::_,y::_) => x + y | _ => 0'
+    fi
+    if [ "$example" != public ]; then echo end; fi
+  } > "$example.sml"
+  for mode in no_gc gc gengc; do
+    for flag in coalesce_region_parameters no_coalesce_region_parameters; do
+      name=$mode-$flag-$example
+      cp "$example.sml" "$name.sml"
+      "$MLKIT" "-$mode" "--$flag" -no_basislib -max_inl_sz 0 -Pccp -c "$name.sml" > "$name.log" 2>&1 || {
+        cat "$name.log" >&2
+        exit 1
+      }
+      tr -d '[:space:]' < "$name.log" > "$name.ir"
+      if [ "$example" = shared ] && [ "$flag" = coalesce_region_parameters ]; then
+        expect 'reg_args=<[^,>]+,[^,>]+>'
+      else
+        expect 'reg_args=<[^,>]+,[^,>]+,[^,>]+>'
+      fi
+    done
+  done
+done
